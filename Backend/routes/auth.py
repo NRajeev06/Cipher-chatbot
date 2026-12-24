@@ -1,12 +1,14 @@
-import random
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, EmailStr
+from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel
 
 from models.database import get_db
 from models.entities import User
@@ -50,37 +52,30 @@ def mask_api_key(key: Optional[str]) -> str:
         return "****"
     return f"{key[:6]}...{key[-4:]}"
 
+def deliver_verification(user: User, code: str, token: str):
+    if not send_verification_email(user.email, user.username, code, token):
+        raise HTTPException(
+            status_code=503,
+            detail="Verification email could not be sent. Request a new code in a moment.",
+        )
+
+
 @router.post("/signup")
 @limiter.limit(settings.SIGNUP_RATE_LIMIT)
 def signup(request: Request, req: SignupRequest, db: Session = Depends(get_db)):
     email_clean = req.email.strip().lower()
     username_clean = req.username.strip()
 
-    # Check if user already exists
+    if len(email_clean) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email_clean):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    if not 1 <= len(username_clean) <= 50:
+        raise HTTPException(status_code=400, detail="Enter a username of 1 to 50 characters.")
+    if len(req.password) < 8 or len(req.password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Use at least 8 characters and at most 72 bytes for your password.")
+
     existing_user = db.query(User).filter(User.email == email_clean).first()
     if existing_user:
-        if existing_user.is_verified:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="An account with this email address is already registered."
-            )
-        else:
-            # User started signup earlier but hasn't verified yet; refresh credentials and resend code
-            existing_user.username = username_clean
-            existing_user.hashed_password = hash_password(req.password)
-            code = f"{random.randint(100000, 999999)}"
-            token = secrets.token_urlsafe(32)
-            existing_user.verification_code = code
-            existing_user.verification_token = token
-            existing_user.verification_expires_at = datetime.utcnow() + timedelta(hours=24)
-            db.commit()
-
-            send_verification_email(existing_user.email, existing_user.username, code, token)
-            return {
-                "status": "pending_verification",
-                "email": existing_user.email,
-                "message": "Verification email resent. Please enter the 6-digit code sent to your inbox."
-            }
+        raise HTTPException(status_code=409, detail="This email is already registered. Sign in to continue.")
 
     # Check username collision
     if db.query(User).filter(User.username == username_clean).first():
@@ -90,7 +85,7 @@ def signup(request: Request, req: SignupRequest, db: Session = Depends(get_db)):
         )
 
     # Generate 6-digit verification code and token
-    code = f"{random.randint(100000, 999999)}"
+    code = f"{secrets.randbelow(1_000_000):06d}"
     token = secrets.token_urlsafe(32)
     expires_at = datetime.utcnow() + timedelta(hours=24)
 
@@ -105,11 +100,15 @@ def signup(request: Request, req: SignupRequest, db: Session = Depends(get_db)):
         verification_expires_at=expires_at
     )
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This email or username is already registered.")
     db.refresh(new_user)
 
     # Send verification email via Brevo (or console fallback)
-    send_verification_email(new_user.email, new_user.username, code, token)
+    deliver_verification(new_user, code, token)
 
     return {
         "status": "pending_verification",
@@ -123,19 +122,8 @@ def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)):
     email_clean = req.email.strip().lower()
     user = db.query(User).filter(User.email == email_clean).first()
     
-    # 1. Account not found
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="No account found with this email address."
-        )
-
-    # 2. Password mismatch
-    if not verify_password(req.password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect password. Please try again."
-        )
+    if not user or not verify_password(req.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
 
     # 3. Account not verified
     if not user.is_verified:
@@ -149,7 +137,8 @@ def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)):
     return AuthResponse(token=token, username=user.username, email=user.email)
 
 @router.post("/verify")
-def verify_account(req: VerifyRequest, db: Session = Depends(get_db)):
+@limiter.limit(settings.VERIFY_RATE_LIMIT)
+def verify_account(request: Request, req: VerifyRequest, db: Session = Depends(get_db)):
     user = None
 
     # Verify by token (link click)
@@ -196,24 +185,10 @@ def verify_account(req: VerifyRequest, db: Session = Depends(get_db)):
     }
 
 @router.get("/verify")
-def verify_link_redirect(token: str, db: Session = Depends(get_db)):
-    """Direct URL verification handler when user clicks link in their email."""
-    user = db.query(User).filter(User.verification_token == token).first()
-    if not user:
-        return RedirectResponse(url=f"{settings.FRONTEND_URL}/verify?error=invalid_token")
+def verify_link_redirect(token: str):
+    """Keep older email links working through the frontend verification screen."""
+    return RedirectResponse(url=f"{settings.FRONTEND_URL.rstrip('/')}/verify?{urlencode({'token': token})}")
 
-    if user.verification_expires_at and datetime.utcnow() > user.verification_expires_at:
-        return RedirectResponse(url=f"{settings.FRONTEND_URL}/verify?error=expired_token&email={user.email}")
-
-    user.is_verified = True
-    user.verification_code = None
-    user.verification_token = None
-    user.verification_expires_at = None
-    db.commit()
-
-    # Issue token and redirect to frontend with token
-    auth_token = create_access_token(data={"sub": user.id})
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/verify?verified=true&token={auth_token}&user={user.username}")
 
 @router.post("/resend-verification")
 @limiter.limit(settings.RESEND_RATE_LIMIT)
@@ -234,14 +209,14 @@ def resend_verification(request: Request, req: ResendRequest, db: Session = Depe
         }
 
     # Generate fresh code and token
-    code = f"{random.randint(100000, 999999)}"
+    code = f"{secrets.randbelow(1_000_000):06d}"
     token = secrets.token_urlsafe(32)
     user.verification_code = code
     user.verification_token = token
     user.verification_expires_at = datetime.utcnow() + timedelta(hours=24)
     db.commit()
 
-    send_verification_email(user.email, user.username, code, token)
+    deliver_verification(user, code, token)
     return {
         "status": "success",
         "message": "A new verification code has been sent to your email."

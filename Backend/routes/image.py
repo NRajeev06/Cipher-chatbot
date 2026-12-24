@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from models.database import get_db
 from models.entities import User, ChatSession, ChatMessage
 from auth.jwt import get_current_user
-from core.hf_client import hf_client
+from core.hf_client import ImageGenerationError, hf_client
 from core.config import settings
 from core.limiter import limiter, get_user_or_ip
 
@@ -30,17 +30,15 @@ def generate_image(request: Request, req: ImageRequest, current_user: User = Dep
     if not prompt_clean:
         raise HTTPException(status_code=400, detail="Image generation prompt cannot be empty")
 
-    # Save user message
-    user_msg = ChatMessage(session_id=req.session_id, role="user", content=f"generate: {prompt_clean}", msg_type="text")
-    db.add(user_msg)
-    db.commit()
+    try:
+        b64_img = hf_client.generate_image(prompt_clean, api_key=current_user.api_key)
+    except ImageGenerationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    # Generate image via dynamic models
-    b64_img = hf_client.generate_image(prompt_clean, api_key=current_user.api_key)
-
-    # Save assistant image message
-    ai_msg = ChatMessage(session_id=req.session_id, role="assistant", content=b64_img, msg_type="image")
-    db.add(ai_msg)
+    db.add_all([
+        ChatMessage(session_id=req.session_id, role="user", content=f"generate: {prompt_clean}", msg_type="text"),
+        ChatMessage(session_id=req.session_id, role="assistant", content=b64_img, msg_type="image"),
+    ])
     db.commit()
 
     return {

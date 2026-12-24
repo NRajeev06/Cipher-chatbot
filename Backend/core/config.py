@@ -54,6 +54,9 @@ class Settings:
     SMTP_FROM_EMAIL: str = os.getenv("SMTP_FROM_EMAIL", os.getenv("SMTP_USER", "noreply@cipher.ai"))
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
+    VERIFICATION_CONSOLE: bool = os.getenv("VERIFICATION_CONSOLE", "").lower() == "true"
+    VERIFY_RATE_LIMIT: str = os.getenv("VERIFY_RATE_LIMIT", "10/15minutes")
+
     # Rate Limiting configuration
     CHAT_RATE_LIMIT: str = os.getenv("CHAT_RATE_LIMIT", "20/minute")
     IMAGE_RATE_LIMIT: str = os.getenv("IMAGE_RATE_LIMIT", "10/hour")

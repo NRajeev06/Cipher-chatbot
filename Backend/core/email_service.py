@@ -1,4 +1,6 @@
 import logging
+from html import escape
+from urllib.parse import urlencode
 import sib_api_v3_sdk
 from sib_api_v3_sdk.rest import ApiException
 from core.config import settings
@@ -6,37 +8,17 @@ from core.config import settings
 logger = logging.getLogger("cipher.email")
 
 def send_verification_email(to_email: str, username: str, code: str, token: str) -> bool:
-    """
-    Sends an email verification code and direct verification link to the user using Brevo HTTP API.
-    Falls back gracefully to logging to console if BREVO_API_KEY is not configured or placeholder.
-    """
-    verify_link = f"{settings.FRONTEND_URL}/verify?token={token}&email={to_email}"
+    """Send a verification code using Brevo or explicit local console delivery."""
+    query = urlencode({"token": token, "email": to_email})
+    verify_link = f"{settings.FRONTEND_URL.rstrip('/')}/verify?{query}"
 
-    # Check if Brevo is configured with a real API key
     brevo_api_key = settings.BREVO_API_KEY
-    is_placeholder = (
-        not brevo_api_key
-        or brevo_api_key.startswith("your_")
-        or "placeholder" in brevo_api_key.lower()
-    )
-    brevo_configured = bool(brevo_api_key and not is_placeholder)
-
-    # Print prominent developer notice in logs/console
-    dev_notice = f"""
-======================================================================
-[CIPHER AUTH VERIFICATION]
-Recipient: {to_email} ({username})
-6-Digit Verification Code: {code}
-Direct Verification Link:  {verify_link}
-Status: {'Attempting Brevo API Delivery...' if brevo_configured else 'DEV MODE (No BREVO_API_KEY configured)'}
-======================================================================
-"""
-    print(dev_notice)
-    logger.info(f"Verification code generated for {to_email}: {code}")
-
-    if not brevo_configured:
-        logger.info("BREVO_API_KEY not set in .env. Falling back to console delivery.")
-        return True
+    if not brevo_api_key or brevo_api_key.startswith("your_") or "placeholder" in brevo_api_key.lower():
+        if settings.VERIFICATION_CONSOLE:
+            print(f"Verification for {to_email}: {code}")
+            return True
+        logger.error("Verification email is unavailable because Brevo is not configured.")
+        return False
 
     try:
         configuration = sib_api_v3_sdk.Configuration()
@@ -159,7 +141,7 @@ This code will expire in 24 hours. If you did not create a CIPHER account, you c
     <div class="header">
       <div class="brand">✦ CIPHER AI</div>
       <div class="title">Verify your email address</div>
-      <div class="desc">Hello {username}, enter this 6-digit code on the verification screen to activate your account:</div>
+      <div class="desc">Hello {escape(username)}, enter this 6-digit code on the verification screen to activate your account:</div>
     </div>
 
     <div class="code-box">
@@ -168,7 +150,7 @@ This code will expire in 24 hours. If you did not create a CIPHER account, you c
     </div>
 
     <div class="btn-container">
-      <a href="{verify_link}" class="btn">Verify Account Directly</a>
+      <a href="{escape(verify_link, quote=True)}" class="btn">Verify Account Directly</a>
     </div>
 
     <div class="footer">
@@ -188,7 +170,7 @@ This code will expire in 24 hours. If you did not create a CIPHER account, you c
             text_content=plain_text
         )
 
-        response = api_instance.send_transac_email(send_smtp_email)
+        response = api_instance.send_transac_email(send_smtp_email, _request_timeout=10)
         logger.info(f"Verification email successfully sent to {to_email} via Brevo. Response: {response}")
         return True
 

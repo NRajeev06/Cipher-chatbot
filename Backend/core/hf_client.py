@@ -1,14 +1,23 @@
 import base64
 import io
 import json
+import logging
 import re
 import time
 from datetime import datetime
 import requests
 from typing import Generator, List, Dict
 from huggingface_hub import InferenceClient
-from PIL import Image, ImageDraw, ImageFont
 from core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class ImageGenerationError(Exception):
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class HuggingFaceClient:
     def __init__(self):
@@ -234,52 +243,49 @@ class HuggingFaceClient:
             yield f"⚠️ **[Hugging Face API Error]** Failed to connect to models ({', '.join(models_to_try[:2])}). Details: {last_err}"
 
     def generate_image(self, prompt: str, api_key: str = None) -> str:
-        effective_key = api_key if api_key else self.token
-        error_msg = None
-        if effective_key:
-            effective_key = effective_key.strip().strip('"').strip("'")
-            # 1. OpenAI Image Generation
+        user_key = (api_key or "").strip()
+        using_user_key = user_key.startswith(("sk-", "hf_"))
+        effective_key = user_key if using_user_key else self.token
+        if not effective_key:
+            raise ImageGenerationError("Image generation is unavailable. An image provider key is required.", 503)
+
+        try:
             if effective_key.startswith("sk-"):
-                try:
-                    headers = {
-                        "Authorization": f"Bearer {effective_key}",
-                        "Content-Type": "application/json"
-                    }
-                    data = {
+                response = requests.post(
+                    "https://api.openai.com/v1/images/generations",
+                    headers={"Authorization": f"Bearer {effective_key}"},
+                    json={
                         "model": "dall-e-3",
                         "prompt": prompt,
                         "n": 1,
                         "size": "1024x1024",
-                        "response_format": "b64_json"
-                    }
-                    response = requests.post("https://api.openai.com/v1/images/generations", headers=headers, json=data, timeout=60)
-                    if response.status_code == 200:
-                        return response.json()["data"][0]["b64_json"]
-                    else:
-                        error_msg = f"OpenAI error {response.status_code}: {response.text[:50]}"
-                        print(f"OpenAI Image Gen error: {response.text}")
-                except Exception as e:
-                    error_msg = f"OpenAI exception: {str(e)[:50]}"
-                    print(f"OpenAI Image Gen Exception: {e}")
-            
-            # 2. HuggingFace Image Generation
-            else:
-                try:
-                    client = InferenceClient(token=effective_key)
-                    image = client.text_to_image(prompt, model=self.image_model)
-                    buffered = io.BytesIO()
-                    image.save(buffered, format="PNG")
-                    return base64.b64encode(buffered.getvalue()).decode("utf-8")
-                except Exception as e:
-                    error_msg = f"HF error: {str(e)[:50]}"
-                    if "402" in str(e):
-                        error_msg = "HF error: 402 Credits Depleted"
-                    elif "410" in str(e) or "deprecated" in str(e).lower():
-                        error_msg = "HF error: SDXL Deprecated on Serverless"
-                    print(f"HF Image Generation Error: {e}")
+                        "response_format": "b64_json",
+                    },
+                    timeout=60,
+                )
+                response.raise_for_status()
+                return response.json()["data"][0]["b64_json"]
 
-        # Fallback modern canvas generation if HF key not available
-        return self._generate_fallback_image(prompt, error_msg=error_msg)
+            client = InferenceClient(token=effective_key, timeout=60)
+            image = client.text_to_image(prompt, model=self.image_model)
+            buffered = io.BytesIO()
+            image.save(buffered, format="PNG")
+            return base64.b64encode(buffered.getvalue()).decode("utf-8")
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            logger.warning("Image provider request failed (%s, HTTP %s)", type(exc).__name__, status)
+            if status == 402:
+                message = (
+                    "Your image provider is out of credits. Check billing for the key in Settings."
+                    if using_user_key else "Image generation is temporarily unavailable because the provider is out of credits."
+                )
+                raise ImageGenerationError(message, 402 if using_user_key else 503) from exc
+            if status in (401, 403) and using_user_key:
+                raise ImageGenerationError("Your image provider denied access. Check the key and its permissions in Settings.", 422) from exc
+            if status in (429, 503):
+                raise ImageGenerationError("The image provider is busy. Try again shortly.", 503) from exc
+            raise ImageGenerationError("The image provider could not generate an image. Try again shortly.", 502) from exc
 
     def _generate_fallback_response(self, prompt: str, rag_context: str) -> str:
         res = "Hello! I am CIPHER, your AI assistant."
@@ -287,27 +293,5 @@ class HuggingFaceClient:
             res += f"\n\n**Active Document Context:**\n{rag_context[:350]}...\n\n"
         res += f"\n\nNo API key is configured. To connect directly to dynamic engines (Groq, OpenAI, Google Gemini, or Hugging Face), please enter your API key in **Settings**."
         return res
-
-    def _generate_fallback_image(self, prompt: str, error_msg: str = None) -> str:
-        img = Image.new('RGB', (512, 512), color=(18, 21, 31))
-        d = ImageDraw.Draw(img)
-        
-        # Subtle modern border
-        d.rectangle([10, 10, 501, 501], outline=(99, 102, 241), width=2)
-        d.rectangle([20, 20, 491, 491], outline=(40, 45, 65), width=1)
-        
-        # Text overlay
-        d.text((40, 190), "CIPHER IMAGE SYNTHESIS", fill=(240, 243, 250))
-        d.text((40, 230), f"Prompt: {prompt[:35]}...", fill=(148, 163, 184))
-        d.text((40, 270), "Status: Preview Canvas", fill=(99, 102, 241))
-        
-        if error_msg:
-            d.text((40, 310), f"Notice: {error_msg}", fill=(239, 68, 68))
-            
-        d.text((40, 440), "Configure an API key in Settings for DALL-E 3 / SDXL", fill=(148, 163, 184))
-
-        buffered = io.BytesIO()
-        img.save(buffered, format="PNG")
-        return base64.b64encode(buffered.getvalue()).decode("utf-8")
 
 hf_client = HuggingFaceClient()

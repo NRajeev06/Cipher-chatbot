@@ -16,12 +16,7 @@ export const getApiBaseUrl = () => {
 
 export const API_BASE_URL = getApiBaseUrl()
 
-// Debug log to verify environment variable resolution in browser console
-console.log('[CIPHER API CONFIG]', {
-  raw_vite_env: import.meta.env.VITE_API_URL,
-  computed_base_url: API_BASE_URL,
-  mode: import.meta.env.MODE
-})
+const isPublicAuth = url => /^\/auth\/(login|signup|verify|resend-verification)$/.test(url ?? '')
 
 const api = axios.create({ 
   baseURL: API_BASE_URL,
@@ -33,7 +28,7 @@ const api = axios.create({
 // Attach token to every request
 api.interceptors.request.use(config => {
   const token = localStorage.getItem('cipher_token')
-  if (token) {
+  if (token && !isPublicAuth(config.url)) {
     config.headers.Authorization = `Bearer ${token}`
   }
   return config
@@ -47,7 +42,7 @@ api.interceptors.response.use(
   err => {
     if (err.response && err.response.status === 401) {
       // Don't auto-redirect if we are already on login page
-      if (!window.location.pathname.includes('/login')) {
+      if (!isPublicAuth(err.config?.url)) {
         localStorage.removeItem('cipher_token')
         localStorage.removeItem('cipher_user')
         window.location.href = '/login'

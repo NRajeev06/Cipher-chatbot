@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { Plus, MessageSquare, Trash2, Settings, LogOut, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react'
+import { useState } from 'react'
+import { Plus, MessageSquare, Trash2, Settings, LogOut, ChevronLeft, ChevronRight } from 'lucide-react'
 
 export default function Sidebar({ 
   sessions, 
@@ -16,26 +16,26 @@ export default function Sidebar({
   const userInitial = (username.charAt(0) || 'U').toUpperCase()
 
   const logout = () => { 
-    localStorage.clear()
+    localStorage.removeItem('cipher_token')
+    localStorage.removeItem('cipher_user')
     window.location.href = '/login' 
   }
 
   return (
-    <aside style={{
+    <aside className={isCollapsed ? "sidebar sidebar-collapsed" : "sidebar"} style={{
       ...styles.sidebar,
       width: isCollapsed ? 68 : 260,
       minWidth: isCollapsed ? 68 : 260,
     }}>
       {/* Brand Header */}
-      <div style={styles.header}>
+      <div className="sidebar-header" style={styles.header}>
         <div style={styles.brandRow}>
           <div style={styles.brandIcon}>
-            <Sparkles size={16} color="#818cf8" />
+            <span aria-hidden="true">C</span>
           </div>
           {!isCollapsed && (
             <div style={styles.brandInfo}>
-              <span style={styles.brandTitle}>CIPHER</span>
-              <span style={styles.brandBadge}>AI</span>
+              <span style={styles.brandTitle}>Cipher</span>
             </div>
           )}
         </div>
@@ -81,7 +81,6 @@ export default function Sidebar({
               return (
                 <div 
                   key={sess.id}
-                  onClick={() => onSelectSession(sess.id)}
                   onMouseEnter={() => setHoveredSession(sess.id)}
                   onMouseLeave={() => setHoveredSession(null)}
                   style={{
@@ -91,36 +90,26 @@ export default function Sidebar({
                   }}
                   title={sess.title || 'New Chat'}
                 >
-                  <MessageSquare 
-                    size={15} 
-                    style={{
-                      flexShrink: 0,
-                      color: isActive ? '#818cf8' : '#64748b'
-                    }} 
-                  />
-
+                  <button
+                    type="button"
+                    className="session-select"
+                    aria-current={isActive ? 'true' : undefined}
+                    aria-label={sess.title || 'New chat'}
+                    onClick={() => onSelectSession(sess.id)}
+                  >
+                    <MessageSquare size={15} style={{ flexShrink: 0 }} />
+                    {!isCollapsed && <span style={styles.sessionTitle}>{sess.title || 'New chat'}</span>}
+                  </button>
                   {!isCollapsed && (
-                    <>
-                      <span style={{
-                        ...styles.sessionTitle,
-                        color: isActive ? '#f1f3f9' : '#94a3b8'
-                      }}>
-                        {sess.title || 'New Chat'}
-                      </span>
-
-                      {(isHovered || isActive) && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onDeleteSession(sess.id)
-                          }}
-                          style={styles.deleteBtn}
-                          title="Delete chat"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </>
+                    <button
+                      type="button"
+                      className={isHovered || isActive ? 'session-delete visible' : 'session-delete'}
+                      onClick={() => onDeleteSession(sess.id)}
+                      style={styles.deleteBtn}
+                      aria-label={`Delete ${sess.title || 'chat'}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
                   )}
                 </div>
               )
@@ -138,7 +127,6 @@ export default function Sidebar({
           {!isCollapsed && (
             <div style={styles.userInfo}>
               <span style={styles.userName}>{username}</span>
-              <span style={styles.userStatus}>Free plan</span>
             </div>
           )}
         </div>
@@ -168,7 +156,7 @@ export default function Sidebar({
 
 const styles = {
   sidebar: {
-    height: '100vh',
+    height: '100dvh',
     backgroundColor: 'var(--bg-sidebar)',
     borderRight: '1px solid var(--border-subtle)',
     display: 'flex',
@@ -192,6 +180,8 @@ const styles = {
   brandIcon: {
     width: 28,
     height: 28,
+    color: '#8ed9ca',
+    fontWeight: 700,
     borderRadius: 8,
     backgroundColor: 'var(--accent-subtle)',
     border: '1px solid var(--accent-border)',
@@ -209,14 +199,6 @@ const styles = {
     fontWeight: 600,
     letterSpacing: '0.04em',
     color: '#f8fafc'
-  },
-  brandBadge: {
-    fontSize: 10,
-    fontWeight: 600,
-    color: '#818cf8',
-    backgroundColor: 'rgba(99, 102, 241, 0.14)',
-    padding: '1px 5px',
-    borderRadius: 4
   },
   collapseBtn: {
     background: 'none',
@@ -280,9 +262,8 @@ const styles = {
     display: 'flex',
     alignItems: 'center',
     gap: 10,
-    padding: '8px 10px',
+    paddingRight: 5,
     borderRadius: 7,
-    cursor: 'pointer',
     position: 'relative',
     transition: 'background-color 0.12s ease'
   },
@@ -352,10 +333,6 @@ const styles = {
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis'
-  },
-  userStatus: {
-    fontSize: 11,
-    color: 'var(--text-muted)'
   },
   footerActions: {
     display: 'flex',

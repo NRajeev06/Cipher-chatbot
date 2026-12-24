@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useEffectEvent, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import { 
@@ -7,14 +7,12 @@ import {
   FileText, 
   X, 
   Image as ImageIcon, 
-  Sparkles, 
+  ArrowUpRight,
   Bot, 
   Copy, 
   Check, 
   Loader2, 
-  Settings as SettingsIcon,
-  HelpCircle,
-  ExternalLink
+  Settings as SettingsIcon
 } from 'lucide-react'
 import api, { API_BASE_URL } from '../api/client'
 import Sidebar from '../components/Sidebar'
@@ -54,26 +52,18 @@ export default function Home() {
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [imageMode, setImageMode] = useState(false)
+  const [imageError, setImageError] = useState('')
   const [ragStatus, setRagStatus] = useState(null)
   const [uploadingFile, setUploadingFile] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [apiKey, setApiKey] = useState('')
   const [maskedKey, setMaskedKey] = useState('')
-  const [isCollapsed, setIsCollapsed] = useState(false)
+  const [isCollapsed, setIsCollapsed] = useState(() => window.matchMedia('(max-width: 700px)').matches)
   
   const bottomRef = useRef(null)
   const fileInputRef = useRef(null)
   const textareaRef = useRef(null)
   const navigate = useNavigate()
-
-  useEffect(() => {
-    const token = localStorage.getItem('cipher_token')
-    if (!token) {
-      navigate('/login')
-    } else {
-      initApp()
-    }
-  }, [])
 
   useEffect(() => { 
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) 
@@ -83,11 +73,6 @@ export default function Home() {
   const sanitizeText = (text) => {
     if (!text) return ''
     return text.replace(/\[CIPHER System:.*?\]\n*/g, '').replace(/\[CIPHER System Error:.*?\]\n*/g, '').trim()
-  }
-
-  const initApp = async () => {
-    await fetchSessions()
-    await fetchUserProfile()
   }
 
   const fetchUserProfile = async () => {
@@ -234,6 +219,7 @@ export default function Home() {
   const sendMessage = async () => {
     if (!input.trim() || streaming || !currentSession) return
     const text = input.trim()
+    setImageError('')
     setInput('')
 
     // Auto-adjust textarea height
@@ -241,21 +227,23 @@ export default function Home() {
       textareaRef.current.style.height = 'auto'
     }
 
-    // Check if Image Mode or prompt starts with 'generate:'
+    // Check if Image mode or prompt starts with 'generate:'
     const isImageReq = imageMode || text.toLowerCase().startsWith('generate:')
 
     if (isImageReq) {
       const prompt = text.toLowerCase().startsWith('generate:') ? text.slice('generate:'.length).trim() : text
-      setMessages(prev => [...prev, { role: 'user', content: text, type: 'text' }])
       setStreaming(true)
       try {
         const { data } = await api.post('/chat/image', { prompt, session_id: currentSession })
-        setMessages(prev => [...prev, { role: 'assistant', content: data.image_b64, type: 'image' }])
+        setMessages(prev => [
+          ...prev,
+          { role: 'user', content: text, type: 'text' },
+          { role: 'assistant', content: data.image_b64, type: 'image' }
+        ])
       } catch (err) {
-        const errorMsg = err.response?.status === 429
-          ? "Rate limit reached: Image generation is limited to 10 requests per hour. Please wait a moment and try again."
-          : 'Image generation request failed. Please verify your prompt or API settings.'
-        setMessages(prev => [...prev, { role: 'assistant', content: errorMsg, type: 'text' }])
+        const detail = err.response?.data?.detail
+        setImageError(typeof detail === 'string' ? detail : 'Image generation failed. Please try again.')
+        setInput(current => current || text)
       } finally { 
         setStreaming(false) 
       }
@@ -347,31 +335,25 @@ export default function Home() {
     return "Groq Llama 3.3"
   }
 
-  // Quick starter prompts for empty state
-  const starterPrompts = [
-    {
-      title: "Analyze a document",
-      desc: "Upload a PDF, DOCX, or TXT to ask questions about its content",
-      action: () => fileInputRef.current?.click()
-    },
-    {
-      title: "Explain a concept",
-      desc: "Explain quantum computing in simple terms with an analogy",
-      prompt: "Explain quantum computing in simple terms with an analogy."
-    },
-    {
-      title: "Write & refactor code",
-      desc: "Write a modern Python utility script for data processing",
-      prompt: "Write a clean Python script to parse and analyze JSON data with error handling."
-    },
-    {
-      title: "Generate an image",
-      desc: "Switch to synthesis mode to create AI imagery",
-      action: () => {
-        setImageMode(true)
-        setInput("A futuristic smart city in twilight with clean architectural lines and lush hanging gardens")
-      }
+  const initApp = useEffectEvent(() => {
+    if (!localStorage.getItem('cipher_token')) {
+      navigate('/login', { replace: true })
+      return
     }
+    fetchSessions()
+    fetchUserProfile()
+  })
+
+  useEffect(() => {
+    const initialization = window.setTimeout(() => initApp(), 0)
+    return () => window.clearTimeout(initialization)
+  }, [])
+
+  const starterPrompts = [
+    { title: 'Analyze a document', mode: 'document' },
+    { title: 'Explain a concept', prompt: 'Explain quantum computing in simple terms with an analogy.' },
+    { title: 'Write code', prompt: 'Write a Python script to parse and analyze JSON data with error handling.' },
+    { title: 'Generate an image', mode: 'image' }
   ]
 
   return (
@@ -391,10 +373,10 @@ export default function Home() {
       {/* Main Chat Workspace */}
       <main style={styles.chatArea}>
         {/* Top Header */}
-        <header style={styles.topHeader}>
+        <header className="workspace-header" style={styles.topHeader}>
           <div style={styles.headerLeft}>
             <div style={styles.modelPill}>
-              <Sparkles size={14} color="#818cf8" />
+              <span className="workspace-label">Workspace</span>
               <span style={styles.modelName}>{getEngineBadgeText()}</span>
             </div>
 
@@ -413,16 +395,17 @@ export default function Home() {
                 ...styles.modeToggleBtn,
                 ...(imageMode ? styles.modeToggleActive : {})
               }}
-              title="Toggle Image Synthesis Mode"
+              aria-pressed={imageMode}
+              title="Image mode"
             >
               <ImageIcon size={15} />
-              <span>Image Mode</span>
+              <span>Image mode</span>
             </button>
 
             <button
               onClick={() => setShowSettings(true)}
               style={styles.headerIconBtn}
-              title="Pipeline Settings"
+              title="Settings"
             >
               <SettingsIcon size={16} />
             </button>
@@ -435,27 +418,25 @@ export default function Home() {
             {messages.length === 0 ? (
               /* Welcome Hero / Empty State */
               <div style={styles.emptyHero}>
-                <div style={styles.heroLogo}>
-                  <Sparkles size={28} color="#818cf8" />
-                </div>
-                <h1 style={styles.heroTitle}>How can I help you today?</h1>
-                <p style={styles.heroSubtitle}>
-                  Chat with CIPHER, attach documents for instant analysis, or generate visuals.
-                </p>
-
+                <h1 style={styles.heroTitle}>New conversation</h1>
+                <p style={styles.heroSubtitle}>Write a message below or choose a starting point.</p>
                 <div style={styles.starterGrid}>
-                  {starterPrompts.map((card, i) => (
-                    <div 
-                      key={i} 
+                  {starterPrompts.map(card => (
+                    <button type="button" className="starter-action"
+                      key={card.title}
                       onClick={() => {
-                        if (card.action) card.action()
-                        else if (card.prompt) setInput(card.prompt)
+                        if (card.mode === 'document') {
+                          fileInputRef.current?.click()
+                        } else {
+                          setImageMode(card.mode === 'image')
+                          setInput(card.prompt || '')
+                          textareaRef.current?.focus()
+                        }
                       }}
                       style={styles.starterCard}
                     >
-                      <div style={styles.starterCardTitle}>{card.title}</div>
-                      <div style={styles.starterCardDesc}>{card.desc}</div>
-                    </div>
+                      <span>{card.title}</span><ArrowUpRight size={15} aria-hidden="true" />
+                    </button>
                   ))}
                 </div>
               </div>
@@ -491,7 +472,7 @@ export default function Home() {
                       <div className="markdown-content">
                         <ReactMarkdown
                           components={{
-                            code({ node, inline, className, children, ...props }) {
+                            code({ inline, className, children, ...props }) {
                               const match = /language-(\w+)/.exec(className || '')
                               return !inline && match ? (
                                 <CodeBlock className={className}>
@@ -603,6 +584,7 @@ export default function Home() {
             </div>
           </div>
 
+          {imageError && <p className="composer-error" role="alert">{imageError}</p>}
           <div style={styles.disclaimerText}>
             CIPHER may make mistakes. Verify important information.
           </div>
@@ -699,8 +681,8 @@ export default function Home() {
 const styles = {
   container: {
     display: 'flex',
-    height: '100vh',
-    width: '100vw',
+    height: '100dvh',
+    width: '100%',
     backgroundColor: 'var(--bg-base)',
     overflow: 'hidden',
     position: 'relative'
@@ -709,7 +691,7 @@ const styles = {
     flex: 1,
     display: 'flex',
     flexDirection: 'column',
-    height: '100vh',
+    height: '100dvh',
     position: 'relative',
     overflow: 'hidden'
   },
@@ -720,8 +702,8 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottom: '1px solid var(--border-subtle)',
-    backgroundColor: 'rgba(13, 15, 23, 0.75)',
-    backdropFilter: 'blur(10px)',
+    backgroundColor: 'var(--bg-base)',
+    flexShrink: 0,
     zIndex: 10
   },
   headerLeft: {
@@ -805,7 +787,7 @@ const styles = {
     overflowY: 'auto',
     display: 'flex',
     flexDirection: 'column',
-    paddingBottom: 160
+    minHeight: 0
   },
   messageColumn: {
     width: '100%',
@@ -819,25 +801,11 @@ const styles = {
   emptyHero: {
     display: 'flex',
     flexDirection: 'column',
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: '60vh',
-    textAlign: 'center',
-    padding: '40px 16px 20px 16px'
-  },
-  heroLogo: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-    backgroundColor: 'var(--accent-subtle)',
-    border: '1px solid var(--accent-border)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20
+    alignItems: 'flex-start',
+    padding: 'clamp(24px, 11vh, 116px) 0 20px'
   },
   heroTitle: {
-    fontSize: 26,
+    fontSize: 'clamp(25px, 4vw, 38px)',
     fontWeight: 600,
     color: '#f8fafc',
     marginBottom: 8,
@@ -852,7 +820,7 @@ const styles = {
   },
   starterGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(210px, 100%), 1fr))',
     gap: 12,
     width: '100%',
     maxWidth: 680
@@ -865,17 +833,6 @@ const styles = {
     textAlign: 'left',
     cursor: 'pointer',
     transition: 'all 0.15s ease'
-  },
-  starterCardTitle: {
-    fontSize: 13,
-    fontWeight: 600,
-    color: 'var(--text-primary)',
-    marginBottom: 4
-  },
-  starterCardDesc: {
-    fontSize: 12,
-    color: 'var(--text-muted)',
-    lineHeight: 1.4
   },
   msgRow: {
     display: 'flex',
@@ -964,12 +921,9 @@ const styles = {
     overflowX: 'auto'
   },
   inputDock: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+    flexShrink: 0,
     padding: '0 20px 16px 20px',
-    background: 'linear-gradient(to top, var(--bg-base) 70%, transparent 100%)',
+    background: 'var(--bg-base)',
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center'
@@ -979,9 +933,8 @@ const styles = {
     maxWidth: 800,
     backgroundColor: 'var(--bg-surface)',
     border: '1px solid var(--border-medium)',
-    borderRadius: 20,
+    borderRadius: 10,
     padding: '10px 14px',
-    boxShadow: '0 10px 30px -5px rgba(0, 0, 0, 0.5)',
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
@@ -1049,6 +1002,7 @@ const styles = {
     fontSize: 14,
     lineHeight: 1.5,
     resize: 'none',
+    minWidth: 0,
     outline: 'none',
     padding: '7px 4px',
     maxHeight: 180,

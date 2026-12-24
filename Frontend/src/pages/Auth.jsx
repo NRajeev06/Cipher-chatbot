@@ -1,12 +1,17 @@
-import React, { useState, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { Sparkles, Loader2, AlertCircle, CheckCircle2, Mail, ArrowLeft, RefreshCw } from 'lucide-react'
+import { Loader2, AlertCircle, CheckCircle2, ArrowLeft } from 'lucide-react'
 import api from '../api/client'
+
+function getErrorDetail(error) {
+  const detail = error.response?.data?.detail
+  return typeof detail === 'string' ? detail : Array.isArray(detail) ? 'Check the information you entered and try again.' : ''
+}
 
 export default function Auth({ initialMode = 'login' }) {
   const [mode, setMode] = useState(initialMode) // 'login' | 'signup' | 'verify'
   const [form, setForm] = useState({ username: '', email: '', password: '' })
-  const [verifyEmail, setVerifyEmail] = useState('')
+  const [verifyEmail, setVerifyEmail] = useState(() => new URLSearchParams(window.location.search).get('email') || '')
   const [verifyCode, setVerifyCode] = useState('')
   const [error, setError] = useState('')
   const [infoMessage, setInfoMessage] = useState('')
@@ -26,47 +31,8 @@ export default function Auth({ initialMode = 'login' }) {
     }
   }, [cooldown])
 
-  // Check for email verification link parameters in URL
-  useEffect(() => {
-    const params = new URLSearchParams(location.search)
-    const token = params.get('token')
-    const emailParam = params.get('email')
-    const verifiedParam = params.get('verified')
-
-    if (verifiedParam === 'true' && token) {
-      localStorage.setItem('cipher_token', token)
-      if (params.get('user')) {
-        localStorage.setItem('cipher_user', params.get('user'))
-      }
-      navigate('/')
-      return
-    }
-
-    if (token) {
-      setMode('verify')
-      handleTokenVerify(token)
-    } else if (emailParam) {
-      setVerifyEmail(emailParam)
-      if (initialMode === 'verify' || location.pathname.includes('/verify')) {
-        setMode('verify')
-      }
-    }
-  }, [location])
-
-  const handleTokenVerify = async (token) => {
-    setLoading(true)
-    setError('')
-    try {
-      const { data } = await api.post('/auth/verify', { token })
-      localStorage.setItem('cipher_token', data.token)
-      localStorage.setItem('cipher_user', data.username)
-      navigate('/')
-    } catch (err) {
-      setError(err.response?.data?.detail || 'Invalid or expired verification link.')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const params = new URLSearchParams(location.search)
+  const verificationToken = mode === 'verify' ? params.get('token') : null
 
   const handle = e => setForm({ ...form, [e.target.name]: e.target.value })
 
@@ -106,13 +72,17 @@ export default function Auth({ initialMode = 'login' }) {
 
         localStorage.setItem('cipher_token', data.token)
         localStorage.setItem('cipher_user', data.username)
-        navigate('/')
+        navigate('/', { replace: true })
       }
     } catch (err) {
       const status = err.response?.status
-      const msg = err.response?.data?.detail || 'Authentication failed. Please verify your credentials.'
-      
-      if (status === 403) {
+      const msg = getErrorDetail(err) || 'Authentication failed. Please verify your credentials.'
+
+      if (mode === 'signup' && status === 503) {
+        setVerifyEmail(form.email)
+        setMode('verify')
+        setError(msg)
+      } else if (status === 403) {
         // Email not verified yet
         setUnverifiedEmail(form.email)
         setError('Your email has not been verified yet.')
@@ -132,23 +102,22 @@ export default function Auth({ initialMode = 'login' }) {
     setInfoMessage('')
 
     const codeClean = verifyCode.trim()
-    if (!codeClean || codeClean.length !== 6) {
+    if (!verificationToken && !/^\d{6}$/.test(codeClean)) {
       setError('Please enter the 6-digit verification code.')
       return
     }
 
     setLoading(true)
     try {
-      const { data } = await api.post('/auth/verify', {
-        email: verifyEmail,
-        code: codeClean
-      })
+      const { data } = await api.post('/auth/verify', verificationToken
+        ? { token: verificationToken }
+        : { email: verifyEmail, code: codeClean })
 
       localStorage.setItem('cipher_token', data.token)
       localStorage.setItem('cipher_user', data.username)
-      navigate('/')
+      navigate('/', { replace: true })
     } catch (err) {
-      setError(err.response?.data?.detail || 'Invalid or expired verification code.')
+      setError(getErrorDetail(err) || 'Invalid or expired verification code.')
     } finally {
       setLoading(false)
     }
@@ -167,7 +136,7 @@ export default function Auth({ initialMode = 'login' }) {
       const { data } = await api.post('/auth/resend-verification', { email: targetEmail })
       setInfoMessage(data.message || 'Verification code resent. Please check your inbox.')
       setCooldown(60)
-      if (mode !== 'verify') {
+      if (data.status !== 'already_verified' && mode !== 'verify') {
         setVerifyEmail(targetEmail)
         setMode('verify')
       }
@@ -175,7 +144,7 @@ export default function Auth({ initialMode = 'login' }) {
       if (err.response?.status === 429) {
         setError("Too many resend requests. Please wait a few minutes before trying again.")
       } else {
-        setError(err.response?.data?.detail || 'Failed to resend verification email.')
+        setError(getErrorDetail(err) || 'Failed to resend verification email.')
       }
     } finally {
       setResending(false)
@@ -183,22 +152,17 @@ export default function Auth({ initialMode = 'login' }) {
   }
 
   return (
-    <div style={styles.page}>
+    <main style={styles.page}>
       <div style={styles.card}>
         <div style={styles.logoHeader}>
-          <div style={styles.logoIcon}>
-            {mode === 'verify' ? <Mail size={22} color="#818cf8" /> : <Sparkles size={22} color="#818cf8" />}
-          </div>
+          <span className="wordmark"><span aria-hidden="true">C</span> Cipher</span>
           <h1 style={styles.title}>
-            {mode === 'verify' ? 'Verify Email' : 'CIPHER'}
+            {mode === 'verify' ? 'Verify your email' : mode === 'login' ? 'Sign in' : 'Create an account'}
           </h1>
-          <p style={styles.subtitle}>
-            {mode === 'verify'
-              ? `Enter the 6-digit code sent to ${verifyEmail || 'your email'}`
-              : mode === 'login'
-                ? 'Sign in to continue to your conversations'
-                : 'Create an account to start using CIPHER'}
-          </p>
+          {mode === 'verify' && <p style={styles.subtitle}>
+            {verificationToken ? 'Confirm your email to finish creating your account.' :
+              verifyEmail ? `Enter the 6-digit code sent to ${verifyEmail}.` : 'Enter your email and verification code.'}
+          </p>}
         </div>
 
         {/* Tab Switcher (Only visible for Login / Signup) */}
@@ -206,14 +170,18 @@ export default function Auth({ initialMode = 'login' }) {
           <div style={styles.tabs}>
             <button 
               type="button"
-              onClick={() => { setMode('login'); setError(''); setInfoMessage(''); setUnverifiedEmail('') }}
+              disabled={loading}
+              aria-pressed={mode === 'login'}
+              onClick={() => navigate('/login')}
               style={{ ...styles.tab, ...(mode === 'login' ? styles.tabActive : {}) }}
             >
               Sign in
             </button>
             <button 
               type="button"
-              onClick={() => { setMode('signup'); setError(''); setInfoMessage(''); setUnverifiedEmail('') }}
+              disabled={loading}
+              aria-pressed={mode === 'signup'}
+              onClick={() => navigate('/signup')}
               style={{ ...styles.tab, ...(mode === 'signup' ? styles.tabActive : {}) }}
             >
               Sign up
@@ -224,9 +192,10 @@ export default function Auth({ initialMode = 'login' }) {
         {/* Verification View */}
         {mode === 'verify' ? (
           <form onSubmit={submitCodeVerify} style={styles.form}>
+            {!verificationToken && <>
             <div style={styles.inputGroup}>
-              <label style={styles.label}>Email Address</label>
-              <input 
+              <label htmlFor="verify-email" style={styles.label}>Email Address</label>
+              <input id="verify-email" autoComplete="email"
                 value={verifyEmail}
                 onChange={e => setVerifyEmail(e.target.value)}
                 placeholder="user@example.com"
@@ -237,11 +206,11 @@ export default function Auth({ initialMode = 'login' }) {
             </div>
 
             <div style={styles.inputGroup}>
-              <label style={styles.label}>6-Digit Verification Code</label>
-              <input 
+              <label htmlFor="verify-code" style={styles.label}>6-Digit Verification Code</label>
+              <input id="verify-code" inputMode="numeric" autoComplete="one-time-code"
                 value={verifyCode}
                 onChange={e => setVerifyCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
-                placeholder="482910"
+
                 style={styles.codeInput}
                 maxLength={6}
                 autoFocus
@@ -249,15 +218,17 @@ export default function Auth({ initialMode = 'login' }) {
               />
             </div>
 
+            </>}
+
             {infoMessage && (
-              <div style={styles.infoAlert}>
+              <div role="status" style={styles.infoAlert}>
                 <CheckCircle2 size={15} color="#10b981" style={{ flexShrink: 0 }} />
                 <span>{infoMessage}</span>
               </div>
             )}
 
             {error && (
-              <div style={styles.errorAlert}>
+              <div role="alert" style={styles.errorAlert}>
                 <AlertCircle size={15} color="#ef4444" style={{ flexShrink: 0 }} />
                 <span>{error}</span>
               </div>
@@ -267,6 +238,7 @@ export default function Auth({ initialMode = 'login' }) {
               {loading ? <Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} /> : 'Verify & Continue'}
             </button>
 
+            {verificationToken && <button type="button" style={styles.backBtn} onClick={() => navigate(verifyEmail ? `/verify?email=${encodeURIComponent(verifyEmail)}` : '/verify')}>Use a verification code</button>}
             <div style={styles.verifyActions}>
               <button 
                 type="button" 
@@ -279,10 +251,10 @@ export default function Auth({ initialMode = 'login' }) {
 
               <button 
                 type="button" 
-                onClick={() => { setMode('login'); setError(''); setInfoMessage('') }} 
+                onClick={() => { if (initialMode === 'verify') navigate('/login'); else { setMode(initialMode); setError(''); setInfoMessage('') } }}
                 style={styles.backBtn}
               >
-                <ArrowLeft size={14} /> Back to Sign in
+                <ArrowLeft size={14} /> Back
               </button>
             </div>
           </form>
@@ -291,8 +263,8 @@ export default function Auth({ initialMode = 'login' }) {
           <form onSubmit={submitAuth} style={styles.form}>
             {mode === 'signup' && (
               <div style={styles.inputGroup}>
-                <label style={styles.label}>Username</label>
-                <input 
+                <label htmlFor="username" style={styles.label}>Username</label>
+                <input id="username" autoComplete="username" maxLength={50}
                   name="username" 
                   placeholder="johndoe" 
                   value={form.username}
@@ -302,10 +274,10 @@ export default function Auth({ initialMode = 'login' }) {
                 />
               </div>
             )}
-            
+
             <div style={styles.inputGroup}>
-              <label style={styles.label}>Email address</label>
-              <input 
+              <label htmlFor="email" style={styles.label}>Email address</label>
+              <input id="email" autoComplete="email"
                 name="email" 
                 placeholder="name@example.com" 
                 value={form.email}
@@ -317,10 +289,10 @@ export default function Auth({ initialMode = 'login' }) {
             </div>
 
             <div style={styles.inputGroup}>
-              <label style={styles.label}>Password</label>
-              <input 
+              <label htmlFor="password" style={styles.label}>Password</label>
+              <input id="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} minLength={mode === 'signup' ? 8 : undefined}
                 name="password" 
-                placeholder="••••••••••••" 
+
                 value={form.password}
                 onChange={handle} 
                 style={styles.input} 
@@ -330,7 +302,7 @@ export default function Auth({ initialMode = 'login' }) {
             </div>
 
             {error && (
-              <div style={styles.errorAlert}>
+              <div role="alert" style={styles.errorAlert}>
                 <AlertCircle size={15} color="#ef4444" style={{ flexShrink: 0 }} />
                 <span>{error}</span>
               </div>
@@ -378,18 +350,16 @@ export default function Auth({ initialMode = 'login' }) {
           </form>
         )}
 
-        <div style={styles.footerNote}>
-          Protected by encrypted JWT & rate limiting security
-        </div>
+
       </div>
-    </div>
+    </main>
   )
 }
 
 const styles = {
   page: {
-    minHeight: '100vh',
-    width: '100vw',
+    minHeight: '100dvh',
+    width: '100%',
     backgroundColor: 'var(--bg-base)',
     display: 'flex',
     alignItems: 'center',
@@ -401,9 +371,8 @@ const styles = {
     maxWidth: 420,
     backgroundColor: 'var(--bg-surface)',
     border: '1px solid var(--border-subtle)',
-    borderRadius: 16,
+    borderRadius: 10,
     padding: '36px 32px',
-    boxShadow: '0 20px 40px -15px rgba(0, 0, 0, 0.5)',
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center'
@@ -411,20 +380,9 @@ const styles = {
   logoHeader: {
     display: 'flex',
     flexDirection: 'column',
-    alignItems: 'center',
-    textAlign: 'center',
+    alignItems: 'flex-start',
+    width: '100%',
     marginBottom: 22
-  },
-  logoIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: 'var(--accent-subtle)',
-    border: '1px solid var(--accent-border)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12
   },
   title: {
     fontSize: 22,
@@ -607,10 +565,4 @@ const styles = {
     alignItems: 'center',
     gap: 6
   },
-  footerNote: {
-    marginTop: 24,
-    fontSize: 11,
-    color: 'var(--text-muted)',
-    textAlign: 'center'
-  }
 }
