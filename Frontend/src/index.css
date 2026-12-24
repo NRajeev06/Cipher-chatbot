@@ -228,15 +228,7 @@ button:disabled { cursor: not-allowed; }
 }
 .starter-action:hover { background: var(--bg-surface-hover) !important; }
 .starter-action svg { color: var(--text-muted); flex-shrink: 0; }
-.workspace-label { color: var(--text-muted); }
 .sidebar-collapsed .sidebar-header { flex-direction: column; gap: 8px; }
-
-@media (max-width: 700px) {
-  .sidebar:not(.sidebar-collapsed) { position: absolute; inset: 0 auto 0 0; }
-  .workspace-header { padding-inline: 12px !important; gap: 8px; }
-  .workspace-label { display: none; }
-  .workspace-header [title^="Context active"] { display: none !important; }
-}
 
 .session-select {
   display: flex;
@@ -266,4 +258,59 @@ button:disabled { cursor: not-allowed; }
   margin-top: 8px;
   color: #ffb4ae;
   font-size: 13px;
+}
+
+
+.workspace-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.settings-panel {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto !important;
+}
+
+.history-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: min(320px, calc(100vw - 48px));
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  border: 0;
+}
+
+.history-drawer::backdrop { background: rgb(0 0 0 / 56%); }
+
+@media (max-width: 700px) {
+  .workspace-header {
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)) !important;
+    gap: 8px;
+  }
+
+  .workspace-header [title^="Context active"] { display: none !important; }
+  .workspace-icon, .composer-action { min-width: 44px; min-height: 44px; }
+  .message-column { padding-inline: 12px !important; }
+  .chat-composer {
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)) !important;
+    padding-bottom: max(8px, env(safe-area-inset-bottom)) !important;
+  }
+
+  .chat-composer textarea { padding-block: 10px !important; }
+  .chat-composer [title^="Detach document"], .sidebar button { min-height: 44px; }
+  .sidebar .session-delete { opacity: 1; }
+  .starter-action { min-height: 44px; }
+  .settings-panel input, .auth-page input { font-size: 16px !important; }
 }

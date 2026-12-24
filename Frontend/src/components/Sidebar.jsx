@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Plus, MessageSquare, Trash2, Settings, LogOut, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Plus, MessageSquare, Trash2, Settings, LogOut, ChevronLeft, ChevronRight, X } from 'lucide-react'
 
 export default function Sidebar({ 
   sessions, 
@@ -9,6 +9,7 @@ export default function Sidebar({
   onDeleteSession,
   onOpenSettings,
   isCollapsed,
+  isDrawer,
   onToggleCollapse
 }) {
   const [hoveredSession, setHoveredSession] = useState(null)
@@ -22,10 +23,10 @@ export default function Sidebar({
   }
 
   return (
-    <aside className={isCollapsed ? "sidebar sidebar-collapsed" : "sidebar"} style={{
+    <aside aria-label="Conversations" className={isCollapsed ? "sidebar sidebar-collapsed" : "sidebar"} style={{
       ...styles.sidebar,
-      width: isCollapsed ? 68 : 260,
-      minWidth: isCollapsed ? 68 : 260,
+      width: isDrawer ? '100%' : isCollapsed ? 68 : 260,
+      minWidth: isDrawer ? 0 : isCollapsed ? 68 : 260,
     }}>
       {/* Brand Header */}
       <div className="sidebar-header" style={styles.header}>
@@ -43,9 +44,10 @@ export default function Sidebar({
           <button 
             onClick={onToggleCollapse} 
             style={styles.collapseBtn}
-            title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="workspace-icon"
+            title={isDrawer ? "Close chat history" : isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
-            {isCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+            {isDrawer ? <X size={18} /> : isCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
           </button>
         )}
       </div>

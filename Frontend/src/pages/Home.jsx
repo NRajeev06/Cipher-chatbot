@@ -1,4 +1,4 @@
-import { useState, useEffect, useEffectEvent, useRef } from 'react'
+import { useState, useEffect, useEffectEvent, useRef, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import { 
@@ -8,6 +8,7 @@ import {
   X, 
   Image as ImageIcon, 
   ArrowUpRight,
+  PanelLeft,
   Bot, 
   Copy, 
   Check, 
@@ -45,6 +46,18 @@ function CodeBlock({ children, className }) {
   )
 }
 
+const compactWorkspaceQuery = '(max-width: 700px)'
+
+function subscribeToWorkspaceSize(callback) {
+  const query = window.matchMedia(compactWorkspaceQuery)
+  query.addEventListener('change', callback)
+  return () => query.removeEventListener('change', callback)
+}
+
+function isCompactWorkspace() {
+  return window.matchMedia(compactWorkspaceQuery).matches
+}
+
 export default function Home() {
   const [sessions, setSessions] = useState([])
   const [currentSession, setCurrentSession] = useState(null)
@@ -58,8 +71,10 @@ export default function Home() {
   const [showSettings, setShowSettings] = useState(false)
   const [apiKey, setApiKey] = useState('')
   const [maskedKey, setMaskedKey] = useState('')
-  const [isCollapsed, setIsCollapsed] = useState(() => window.matchMedia('(max-width: 700px)').matches)
+  const [isCollapsed, setIsCollapsed] = useState(false)
+  const isCompact = useSyncExternalStore(subscribeToWorkspaceSize, isCompactWorkspace)
   
+  const historyDialogRef = useRef(null)
   const bottomRef = useRef(null)
   const fileInputRef = useRef(null)
   const textareaRef = useRef(null)
@@ -356,28 +371,64 @@ export default function Home() {
     { title: 'Generate an image', mode: 'image' }
   ]
 
+  const closeHistory = () => historyDialogRef.current?.close()
+  const sidebar = (
+    <Sidebar
+      sessions={sessions}
+      currentSession={currentSession}
+      onSelectSession={id => {
+        closeHistory()
+        selectSession(id)
+      }}
+      onNewSession={() => {
+        closeHistory()
+        newSession()
+      }}
+      onDeleteSession={deleteSession}
+      onOpenSettings={() => {
+        closeHistory()
+        setShowSettings(true)
+      }}
+      isCollapsed={!isCompact && isCollapsed}
+      isDrawer={isCompact}
+      onToggleCollapse={isCompact ? closeHistory : () => setIsCollapsed(!isCollapsed)}
+    />
+  )
+
   return (
     <div style={styles.container}>
-      {/* Sidebar */}
-      <Sidebar
-        sessions={sessions}
-        currentSession={currentSession}
-        onSelectSession={selectSession}
-        onNewSession={newSession}
-        onDeleteSession={deleteSession}
-        onOpenSettings={() => setShowSettings(true)}
-        isCollapsed={isCollapsed}
-        onToggleCollapse={() => setIsCollapsed(!isCollapsed)}
-      />
+      {isCompact ? (
+        <dialog
+          ref={historyDialogRef}
+          id="chat-history"
+          className="history-drawer"
+          aria-label="Chat history"
+          onClick={event => {
+            if (event.target === event.currentTarget) closeHistory()
+          }}
+        >
+          {sidebar}
+        </dialog>
+      ) : sidebar}
 
-      {/* Main Chat Workspace */}
-      <main style={styles.chatArea}>
-        {/* Top Header */}
+      <main className="chat-workspace" style={styles.chatArea}>
         <header className="workspace-header" style={styles.topHeader}>
           <div style={styles.headerLeft}>
+            {isCompact && (
+              <button
+                type="button"
+                className="workspace-icon"
+                style={styles.headerIconBtn}
+                aria-label="Open chat history"
+                aria-haspopup="dialog"
+                aria-controls="chat-history"
+                onClick={() => historyDialogRef.current?.showModal()}
+              >
+                <PanelLeft size={20} aria-hidden="true" />
+              </button>
+            )}
             <div style={styles.modelPill}>
-              <span className="workspace-label">Workspace</span>
-              <span style={styles.modelName}>{getEngineBadgeText()}</span>
+              <span className="workspace-model" style={styles.modelName}>{getEngineBadgeText()}</span>
             </div>
 
             {ragStatus?.active && (
@@ -390,20 +441,8 @@ export default function Home() {
 
           <div style={styles.headerRight}>
             <button
-              onClick={() => setImageMode(!imageMode)}
-              style={{
-                ...styles.modeToggleBtn,
-                ...(imageMode ? styles.modeToggleActive : {})
-              }}
-              aria-pressed={imageMode}
-              title="Image mode"
-            >
-              <ImageIcon size={15} />
-              <span>Image mode</span>
-            </button>
-
-            <button
               onClick={() => setShowSettings(true)}
+              className="workspace-icon"
               style={styles.headerIconBtn}
               title="Settings"
             >
@@ -414,7 +453,7 @@ export default function Home() {
 
         {/* Message Stream */}
         <div style={styles.messageScrollArea}>
-          <div style={styles.messageColumn}>
+          <div className="message-column" style={styles.messageColumn}>
             {messages.length === 0 ? (
               /* Welcome Hero / Empty State */
               <div style={styles.emptyHero}>
@@ -500,7 +539,7 @@ export default function Home() {
         </div>
 
         {/* Floating Input Dock */}
-        <div style={styles.inputDock}>
+        <div className="chat-composer" style={styles.inputDock}>
           <div style={styles.inputCard}>
             {/* Active Document Chip above input */}
             {(ragStatus?.active || uploadingFile) && (
@@ -533,10 +572,29 @@ export default function Home() {
               <button
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploadingFile || streaming}
+                className="composer-action"
                 style={styles.attachBtn}
                 title="Attach document (.pdf, .docx, .txt)"
               >
                 <Paperclip size={18} />
+              </button>
+
+              <button
+                type="button"
+                className="composer-action"
+                style={{
+                  ...styles.attachBtn,
+                  ...(imageMode ? styles.modeToggleActive : {})
+                }}
+                aria-label="Image mode"
+                aria-pressed={imageMode}
+                title="Image mode"
+                onClick={() => {
+                  setImageMode(!imageMode)
+                  setImageError('')
+                }}
+              >
+                <ImageIcon size={18} aria-hidden="true" />
               </button>
 
               <input
@@ -550,12 +608,13 @@ export default function Home() {
               {/* Chat Textarea */}
               <textarea
                 ref={textareaRef}
+                aria-label={imageMode ? "Image prompt" : "Message"}
                 value={input}
                 onChange={handleTextareaInput}
                 onKeyDown={handleKeyDown}
                 placeholder={
                   imageMode 
-                    ? "Describe the image you want to generate..." 
+                    ? "Describe an image..."
                     : ragStatus?.active 
                       ? "Ask questions about your attached document..." 
                       : "Message CIPHER..."
@@ -568,7 +627,8 @@ export default function Home() {
               {/* Send Button */}
               <button
                 onClick={sendMessage}
-                disabled={streaming || !currentSession || (!input.trim() && !ragStatus?.active)}
+                className="composer-action"
+                disabled={streaming || !currentSession || !input.trim()}
                 style={{
                   ...styles.sendBtn,
                   ...((input.trim() && !streaming) ? styles.sendBtnActive : {})
@@ -594,13 +654,13 @@ export default function Home() {
       {/* Settings Modal */}
       {showSettings && (
         <div style={styles.modalOverlay} onClick={() => setShowSettings(false)}>
-          <div style={styles.modalCard} onClick={e => e.stopPropagation()}>
+          <div className="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" style={styles.modalCard} onClick={e => e.stopPropagation()}>
             <div style={styles.modalHeader}>
               <div style={styles.modalTitleRow}>
                 <SettingsIcon size={18} color="#818cf8" />
-                <h2 style={styles.modalTitle}>Inference Settings</h2>
+                <h2 id="settings-title" style={styles.modalTitle}>Settings</h2>
               </div>
-              <button onClick={() => setShowSettings(false)} style={styles.modalCloseBtn}>
+              <button aria-label="Close settings" onClick={() => setShowSettings(false)} style={styles.modalCloseBtn}>
                 <X size={16} />
               </button>
             </div>
@@ -630,9 +690,10 @@ export default function Home() {
               </div>
 
               <div style={styles.inputGroup}>
-                <label style={styles.inputLabel}>API Key</label>
+                <label htmlFor="settings-api-key" style={styles.inputLabel}>API key</label>
                 <div style={styles.keyInputWrapper}>
                   <input
+                    id="settings-api-key"
                     type="password"
                     value={apiKey}
                     onChange={e => setApiKey(e.target.value)}
@@ -688,6 +749,7 @@ const styles = {
     position: 'relative'
   },
   chatArea: {
+    minWidth: 0,
     flex: 1,
     display: 'flex',
     flexDirection: 'column',
@@ -707,11 +769,13 @@ const styles = {
     zIndex: 10
   },
   headerLeft: {
+    minWidth: 0,
     display: 'flex',
     alignItems: 'center',
     gap: 10
   },
   modelPill: {
+    minWidth: 0,
     display: 'flex',
     alignItems: 'center',
     gap: 7,
@@ -750,20 +814,6 @@ const styles = {
     display: 'flex',
     alignItems: 'center',
     gap: 8
-  },
-  modeToggleBtn: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 7,
-    padding: '6px 12px',
-    borderRadius: 'var(--radius-full)',
-    border: '1px solid var(--border-subtle)',
-    backgroundColor: 'transparent',
-    color: 'var(--text-secondary)',
-    fontSize: 13,
-    fontWeight: 500,
-    cursor: 'pointer',
-    transition: 'all 0.15s ease'
   },
   modeToggleActive: {
     backgroundColor: 'var(--accent-subtle)',
@@ -854,6 +904,8 @@ const styles = {
   },
   bubble: {
     maxWidth: '85%',
+    minWidth: 0,
+    overflowWrap: 'anywhere',
     fontSize: 15,
     lineHeight: 1.6
   },
@@ -999,7 +1051,7 @@ const styles = {
     background: 'transparent',
     border: 'none',
     color: 'var(--text-primary)',
-    fontSize: 14,
+    fontSize: 16,
     lineHeight: 1.5,
     resize: 'none',
     minWidth: 0,
@@ -1129,6 +1181,7 @@ const styles = {
     gap: 8
   },
   keyInput: {
+    minWidth: 0,
     flex: 1,
     padding: '9px 12px',
     borderRadius: 8,

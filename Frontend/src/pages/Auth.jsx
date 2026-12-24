@@ -152,7 +152,7 @@ export default function Auth({ initialMode = 'login' }) {
   }
 
   return (
-    <main style={styles.page}>
+    <main className="auth-page" style={styles.page}>
       <div style={styles.card}>
         <div style={styles.logoHeader}>
           <span className="wordmark"><span aria-hidden="true">C</span> Cipher</span>
