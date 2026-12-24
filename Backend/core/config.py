@@ -18,6 +18,8 @@ class Settings:
     def TAVILY_API_KEY(self) -> str:
         return os.getenv("TAVILY_API_KEY", "").strip().strip('"').strip("'")
     
+    GROQ_MAX_OUTPUT_TOKENS: int = int(os.getenv("GROQ_MAX_OUTPUT_TOKENS", "768"))
+
     DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/cipher_db")
     JWT_SECRET: str = os.getenv("JWT_SECRET", "cipher_super_secret_jwt_key_2026_matrix")
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")

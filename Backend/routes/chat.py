@@ -13,7 +13,7 @@ import requests
 from models.database import get_db, SessionLocal
 from models.entities import User, ChatSession, ChatMessage, Document, DocumentChunk
 from auth.jwt import get_current_user
-from groq import Groq, AuthenticationError, RateLimitError, NotFoundError, APIConnectionError, APIStatusError
+from groq import Groq, AuthenticationError, RateLimitError, APIConnectionError, APIStatusError
 from huggingface_hub import InferenceClient
 from core.rag_engine import RAGEngine
 from core.search_service import search_web
@@ -141,6 +141,8 @@ def stream_chat(request: Request, req: MessageRequest, current_user: User = Depe
     past_messages = db.query(ChatMessage).filter(ChatMessage.session_id == req.session_id).order_by(ChatMessage.created_at.asc()).all()
     history = []
     for m in past_messages[:-1]: # Exclude current msg
+        if m.msg_type == "image":
+            continue
         content = m.content
         if m.role == "assistant" and content:
             content = re.sub(r'\[CIPHER System.*?\].*?\n*', '', content).strip()
@@ -361,10 +363,11 @@ def stream_chat(request: Request, req: MessageRequest, current_user: User = Depe
                     if fallback_m not in models_to_try:
                         models_to_try.append(fallback_m)
 
-                stream = None
-                last_error_detail = None
+                max_output_tokens = 2048 if user_key else settings.GROQ_MAX_OUTPUT_TOKENS
+                rate_limited = False
 
                 for model_id in models_to_try:
+                    output_started = False
                     try:
                         # Case A: Tavily Search is enabled -> Tool Calling Flow
                         if has_search:
@@ -372,14 +375,14 @@ def stream_chat(request: Request, req: MessageRequest, current_user: User = Depe
                                 model=model_id,
                                 messages=messages,
                                 tools=[WEB_SEARCH_TOOL],
-                                tool_choice="auto"
+                                tool_choice="auto",
+                                max_completion_tokens=max_output_tokens
                             )
                             first_msg = first_resp.choices[0].message
 
                             # Check if the model triggered web search
                             if first_msg.tool_calls:
                                 logger.info(f"🛠️ [GROQ TOOL CALL] Model triggered {len(first_msg.tool_calls)} tool call(s)")
-                                yield "🔍 *Searching the web for current information...*\n\n"
 
                                 tool_messages = list(messages)
                                 tool_messages.append({
@@ -422,13 +425,16 @@ def stream_chat(request: Request, req: MessageRequest, current_user: User = Depe
                                     model=model_id,
                                     messages=tool_messages,
                                     temperature=0.7,
-                                    max_tokens=2048,
+                                    max_completion_tokens=max_output_tokens,
                                     stream=True
                                 )
                                 for chunk in stream:
+                                    if not chunk.choices:
+                                        continue
                                     delta = chunk.choices[0].delta
                                     token = delta.content or ""
                                     if token:
+                                        output_started = True
                                         yield token
 
                                 # Append clickable Sources section
@@ -459,35 +465,36 @@ def stream_chat(request: Request, req: MessageRequest, current_user: User = Depe
                                 model=model_id,
                                 messages=messages,
                                 temperature=0.7,
-                                max_tokens=2048,
+                                max_completion_tokens=max_output_tokens,
                                 stream=True
                             )
                             for chunk in stream:
+                                if not chunk.choices:
+                                    continue
                                 delta = chunk.choices[0].delta
                                 token = delta.content or ""
                                 if token:
+                                    output_started = True
                                     yield token
                             return
 
                     except AuthenticationError:
                         yield "⚠️ **[Groq API Error: 401 Unauthorized]** Invalid Groq API Key. Please verify or update your key in Settings."
                         return
-                    except RateLimitError as e:
-                        yield f"⚠️ **[Groq API Error: 429 Rate Limit Exceeded]** {str(e)}"
-                        return
-                    except NotFoundError as e:
-                        last_error_detail = f"Model '{model_id}' not found on account ({e.message if hasattr(e, 'message') else str(e)})"
-                        continue
-                    except APIStatusError as e:
-                        last_error_detail = f"Status {e.status_code}: {e.message if hasattr(e, 'message') else str(e)}"
-                        continue
-                    except Exception as e:
-                        last_error_detail = str(e)
-                        continue
+                    except RateLimitError:
+                        rate_limited = True
+                        logger.warning("Groq rate limited model %s", model_id)
+                        if output_started:
+                            break
+                    except (APIStatusError, APIConnectionError) as exc:
+                        logger.warning("Groq model %s failed: %s", model_id, type(exc).__name__)
+                        if output_started:
+                            break
 
-                if not stream:
-                    yield f"⚠️ **[Groq API Error]** Could not connect to Groq models ({', '.join(models_to_try[:3])}). Last error: {last_error_detail}"
-                    return
+                if rate_limited:
+                    yield "\n\nChat is temporarily rate limited. Please try again shortly."
+                else:
+                    yield "\n\nThe chat provider could not complete the response. Please try again."
 
         full_reply = ""
         for chunk_token in stream_provider():
